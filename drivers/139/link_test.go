@@ -4,6 +4,8 @@ import (
 	"net/url"
 	"testing"
 	"time"
+
+	"github.com/OpenListTeam/OpenList/v4/pkg/utils"
 )
 
 func presignedURL(signedAt time.Time, expires string) string {
@@ -15,6 +17,41 @@ func presignedURL(signedAt time.Time, expires string) string {
 	q.Set("X-Amz-Expires", expires)
 	q.Set("X-Amz-Signature", "deadbeef")
 	return "https://obs.example.com/file.mp4?" + q.Encode()
+}
+
+func TestNewLinkDefaultsToSingleConnection(t *testing.T) {
+	link := (&Yun139{}).newLink("https://download.example.com/file.mp4")
+	if link.Concurrency != 0 || link.PartSize != 0 {
+		t.Fatalf("expected single-connection defaults, got concurrency=%d partSize=%d", link.Concurrency, link.PartSize)
+	}
+}
+
+func TestNewLinkSupportsConfiguredMultiConnection(t *testing.T) {
+	storage := &Yun139{Addition: Addition{DownloadConcurrency: 4}}
+	link := storage.newLink("https://download.example.com/file.mp4")
+	if link.Concurrency != 4 {
+		t.Fatalf("expected concurrency 4, got %d", link.Concurrency)
+	}
+	if link.PartSize != 10*utils.MB {
+		t.Fatalf("expected part size %d, got %d", 10*utils.MB, link.PartSize)
+	}
+}
+
+func TestNewLinkClampsConfiguredConcurrency(t *testing.T) {
+	for _, test := range []struct {
+		configured int
+		expected   int
+	}{
+		{configured: -1, expected: 0},
+		{configured: 2, expected: 2},
+		{configured: 99, expected: 4},
+	} {
+		storage := &Yun139{Addition: Addition{DownloadConcurrency: test.configured}}
+		link := storage.newLink("https://download.example.com/file.mp4")
+		if link.Concurrency != test.expected {
+			t.Fatalf("configured %d: expected concurrency %d, got %d", test.configured, test.expected, link.Concurrency)
+		}
+	}
 }
 
 func TestLinkExpirationPresignedURL(t *testing.T) {

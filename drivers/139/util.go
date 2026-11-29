@@ -782,6 +782,11 @@ func (d *Yun139) shareGetObj(reqPath string) (model.Obj, error) {
 // declared lifetime so the link cache never serves expired signatures.
 const defaultLinkExpiration = 14 * time.Minute
 
+// The 139 CDN throttles a single TCP connection. Multi-connection downloads
+// are opt-in per storage to avoid changing the default behavior and to reduce
+// the risk of rate limits or account restrictions.
+const downloadPartSize = 10 * utils.MB
+
 func linkExpiration(u string) *time.Duration {
 	ttl := defaultLinkExpiration
 	if parsed, err := url.Parse(u); err == nil {
@@ -795,8 +800,24 @@ func linkExpiration(u string) *time.Duration {
 	return &ttl
 }
 
-func newLink(u string) *model.Link {
-	return &model.Link{URL: u, Expiration: linkExpiration(u)}
+func (d *Yun139) downloadConcurrency() int {
+	concurrency := d.DownloadConcurrency
+	if concurrency <= 1 {
+		return 1
+	}
+	if concurrency > 4 {
+		return 4
+	}
+	return concurrency
+}
+
+func (d *Yun139) newLink(u string) *model.Link {
+	link := &model.Link{URL: u, Expiration: linkExpiration(u)}
+	if concurrency := d.downloadConcurrency(); concurrency > 1 {
+		link.Concurrency = concurrency
+		link.PartSize = downloadPartSize
+	}
+	return link
 }
 
 func (d *Yun139) shareGetLinkWithRef(ref shareRef, coID string, linkType string) (*model.Link, error) {
@@ -819,12 +840,12 @@ func (d *Yun139) shareGetLinkWithRef(ref shareRef, coID string, linkType string)
 		if res.PresentURL == "" {
 			return nil, fmt.Errorf("failed to get preview link")
 		}
-		return newLink(res.PresentURL), nil
+		return d.newLink(res.PresentURL), nil
 	}
 
 	if d.getAccount() == "" {
 		if res.PresentURL != "" {
-			return newLink(res.PresentURL), nil
+			return d.newLink(res.PresentURL), nil
 		}
 		return nil, fmt.Errorf("139 share download requires account authentication")
 	}
@@ -845,13 +866,13 @@ func (d *Yun139) shareGetLinkWithRef(ref shareRef, coID string, linkType string)
 		return nil, err
 	}
 	if downloadResp.Data.ExtInfo.CDNDownloadURL != "" {
-		return newLink(downloadResp.Data.ExtInfo.CDNDownloadURL), nil
+		return d.newLink(downloadResp.Data.ExtInfo.CDNDownloadURL), nil
 	}
 	if downloadResp.Data.RedrURL != "" {
-		return newLink(downloadResp.Data.RedrURL), nil
+		return d.newLink(downloadResp.Data.RedrURL), nil
 	}
 	if downloadResp.Data.DownloadURL != "" {
-		return newLink(downloadResp.Data.DownloadURL), nil
+		return d.newLink(downloadResp.Data.DownloadURL), nil
 	}
 
 	log.Debugf("[139Share] content info without embedded download url: %s", string(body))
